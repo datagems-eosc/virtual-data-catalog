@@ -1,26 +1,45 @@
-# API Usage Examples
-
-The API is available at:
-`https://datagems-dev.scayle.es/vdc/api/v1`
-
-> Prerequisite: all steps below require a valid access token. Complete [0) Access Token Setup](#auth-test-bearer-token-required) before running any command.
+# API Usage
 
 ## Table of Contents
 
-- [1) Upload a dataset to Ontop(#1-upload-a-dataset-to-ontop)
-- [1) Execute a SPARQL query(#1-execute-a-sparql-query)
+- [1. Add a dataset](#1-add-a-dataset)
+- [2. Execute a SPARQL query](#2-execute-a-sparql-query)
 
-## 1) Upload a Dataset to Ontop
+The development API is available at `https://datagems-dev.scayle.es/vdc/api/v1`.
+For a local instance, the API is available at `http://localhost:5002/api/v1`.
+
+The dataset, upload, and SPARQL endpoints require a bearer token. Set
+`ACCESS_TOKEN` to a valid token before calling them:
 
 ```bash
-curl -X POST "https://datagems-dev.scayle.es/vdc/api/v1/dataset/8f1e3238-7a21-42e9-89ce-63e74a981af7" \
--H "accept: application/json" \
--H "Authorization: Bearer $TOKEN"
+export ACCESS_TOKEN="<access-token>"
 ```
 
-## 2) Execute a SPARL query
+## Endpoints
+
+### 1. Add a dataset
+
+`POST /dataset/{dataset_id}` retrieves the dataset profile from the Data Model
+Management service and initiates registration for a ready dataset. Replace
+`<dataset_id>` with an ID known to that service.
+
 ```bash
-curl -X POST "https://datagems-dev.scayle.es/vdc/api/v1/sparql" \
--H "accept: application/json" \
--H "Authorization: Bearer $TOKEN"
+curl -sS -X POST "https://datagems-dev.scayle.es/vdc/api/v1/dataset/<dataset_id>" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "Accept: application/json"
+```
+
+On success, the response contains `status`, `message`, and `details` fields.
+
+### 2. Execute a SPARQL query
+
+`POST /query/sparql` accepts a JSON object containing a `query` string and
+returns the SPARQL results as JSON. This endpoint requires a bearer token.
+
+```bash
+curl -sS -X POST "https://datagems-dev.scayle.es/vdc/api/v1/query/sparql" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/sparql-results+json" \
+  --data '{"query":"SELECT * WHERE { ?s ?p ?o } LIMIT 10"}'
 ```
