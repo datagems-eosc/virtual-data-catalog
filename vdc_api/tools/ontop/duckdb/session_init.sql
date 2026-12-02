@@ -1,0 +1,1 @@
+-- Add per-connection DuckDB initialization statements here when required.

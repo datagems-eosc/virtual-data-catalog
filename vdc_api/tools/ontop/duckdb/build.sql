@@ -1,0 +1,1 @@
+-- Add SQL statements here to create or replace views in work/demo.duckdb.
