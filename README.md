@@ -150,8 +150,8 @@ docker-compose run --rm duckdb-build
 `RESULTS_DIR` must be a host path mounted to your S3-backed storage. The builder
 uses the existing upload helper to write `demo.duckdb` under
 `$RESULTS_DIR/$RESULTS_FOLDER` (default folder: `ontop-inputs`). It runs SQL from
-`vdc_api/tools/ontop/duckdb/build.sql` using files placed under `data/`, and keeps a runtime copy in
-the Docker-managed `duckdb_data` volume for Ontop. The database is not written
+`vdc_api/tools/ontop/duckdb/build.sql` and keeps a runtime copy in the
+Docker-managed `duckdb_data` volume for Ontop. The database is not written
 into the repository. DuckDB settings that apply to every connection can be added
 in `vdc_api/tools/ontop/duckdb/session_init.sql`. Restart Ontop after rebuilding to make it reopen
 the updated database:

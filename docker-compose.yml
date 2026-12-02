@@ -28,7 +28,6 @@ services:
     command: sh -c 'pip install -q "duckdb==$$DUCKDB_VERSION" && python /duckdb/build.py'
     volumes:
       - ./vdc_api/tools/ontop/duckdb:/duckdb:ro
-      - ./data:/data:ro
       - ./vdc_api:/app/vdc_api:ro
       - ${RESULTS_DIR:-/s3/data-model-management}:${RESULTS_DIR:-/s3/data-model-management}
       - duckdb_data:/work
