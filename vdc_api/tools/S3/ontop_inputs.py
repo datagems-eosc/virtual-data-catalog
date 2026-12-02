@@ -10,6 +10,7 @@ S3_INPUTS_ONTOLOGY_FOLDER = Path(
     os.environ.get("RESULTS_FOLDER", "ontop-inputs/ontologies")
 )
 
+##TODO: Add the duckDB views here
 
 def upload_ontop_properties(file_content: bytes, file_name: str):
     try:

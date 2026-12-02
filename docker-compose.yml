@@ -12,22 +12,37 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./vdc_api/tools/ontop/input:/app/vdc_api/tools/ontop/input
     depends_on:
-      dremio_init:
-        condition: service_completed_successfully
       ontop:
         condition: service_started
     restart: unless-stopped
     networks:
       - ontop-network
 
+  duckdb-build:
+    image: python:3.12-slim
+    environment:
+      DUCKDB_VERSION: ${DUCKDB_VERSION:-1.5.4}
+      RESULTS_DIR: ${RESULTS_DIR:-/s3/data-model-management}
+      RESULTS_FOLDER: ${RESULTS_FOLDER:-ontop-inputs}
+      PYTHONPATH: /app
+    command: sh -c 'pip install -q "duckdb==$$DUCKDB_VERSION" && python /duckdb/build.py'
+    volumes:
+      - ./vdc_api/tools/ontop/duckdb:/duckdb:ro
+      - ./data:/data:ro
+      - ./vdc_api:/app/vdc_api:ro
+      - ${RESULTS_DIR:-/s3/data-model-management}:${RESULTS_DIR:-/s3/data-model-management}
+      - duckdb_data:/work
+
   ontop:
-    image: ontop/ontop:latest
+    image: ontop/ontop:5.4.0
     container_name: ontop-endpoint
     ports:
       - "${SERVER_PORT:-8080}:8080"
     volumes:
       - ./vdc_api/tools/ontop/input:/opt/ontop/input
       - ./vdc_api/tools/ontop/jdbc:/opt/ontop/jdbc:ro
+      - ./vdc_api/tools/ontop/duckdb:/duckdb:ro
+      - duckdb_data:/work:ro
     environment:
       ONTOP_ONTOLOGY_FILE: /opt/ontop/input/ontology.ttl
       ONTOP_MAPPING_FILE: /opt/ontop/input/mapping.ttl
@@ -38,56 +53,15 @@ services:
     env_file:
       - .env
     depends_on:
-      dremio:
-        condition: service_healthy
-      dremio_init:
+      duckdb-build:
         condition: service_completed_successfully
     restart: unless-stopped
     networks:
       - ontop-network
 
-  dremio:
-    image: dremio/dremio-oss:latest
-    container_name: dremio
-    env_file:
-      - .env
-    ports:
-      - "${DREMIO_PORT:-9047}:9047"
-      - "${DREMIO_FLIGHT_PORT:-32010}:32010"
-    volumes:
-      - dremio_data:/var/lib/dremio
-      - ./vdc_api/tools/ontop/data/csv:/var/data/csv:ro
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9047 || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 10
-      start_period: 180s
-    networks:
-      - ontop-network
-
-  dremio_init:
-    image: python:3.11-slim
-    container_name: dremio-init
-    working_dir: /workspace/vdc_api/tools/ontop
-    command: ["sh", "/workspace/vdc_api/tools/ontop/scripts/dremio-init.sh"]
-    env_file:
-      - .env
-    environment:
-      DREMIO_HOST: dremio
-    volumes:
-      - ./:/workspace
-    depends_on:
-      dremio:
-        condition: service_healthy
-    restart: "no"
-    networks:
-      - ontop-network
-
-volumes:
-  dremio_data:
-
 networks:
   ontop-network:
     driver: bridge
+
+volumes:
+  duckdb_data:

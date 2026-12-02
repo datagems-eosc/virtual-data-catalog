@@ -75,7 +75,7 @@ Get API status:
 curl -X GET "http://localhost:5002/api/v1"
 ```
 
-Add a dataset in dremio and generate the mappings if status is ready:
+Add a dataset to DuckDB and generate the mappings if status is ready:
 
 ```bash
 curl -X POST "http://localhost:5002/api/v1/dataset/<dataset_id>" \
@@ -140,7 +140,25 @@ Stop services (keep data):
 docker-compose down
 ```
 
-Do not use `docker-compose down -v` unless you want to delete Docker volumes (including Dremio data).
+Build and upload the DuckDB database:
+
+```bash
+RESULTS_DIR=/path/to/s3-mounted/data-model-management \
+docker-compose run --rm duckdb-build
+```
+
+`RESULTS_DIR` must be a host path mounted to your S3-backed storage. The builder
+uses the existing upload helper to write `demo.duckdb` under
+`$RESULTS_DIR/$RESULTS_FOLDER` (default folder: `ontop-inputs`). It runs SQL from
+`vdc_api/tools/ontop/duckdb/build.sql` using files placed under `data/`, and keeps a runtime copy in
+the Docker-managed `duckdb_data` volume for Ontop. The database is not written
+into the repository. DuckDB settings that apply to every connection can be added
+in `vdc_api/tools/ontop/duckdb/session_init.sql`. Restart Ontop after rebuilding to make it reopen
+the updated database:
+
+```bash
+docker-compose restart ontop
+```
 
 ## Services And Endpoints
 
@@ -149,11 +167,9 @@ When the Docker Compose stack is running, the following services are available:
 | Service | Purpose | Host endpoint |
 | --- | --- | --- |
 | `api` | FastAPI service | `http://localhost:5002` |
-| `dremio` | Dremio UI and catalog service | `http://localhost:9047` |
-| `dremio` | Dremio Arrow Flight SQL endpoint | `localhost:32010` |
 | `ontop` | Ontop SPARQL endpoint | `http://localhost:8080/sparql` (default, configurable via `SERVER_PORT`) |
 | `ontop` | Ontop application root | `http://localhost:8080` (default, configurable via `SERVER_PORT`) |
-| `dremio_init` | One-shot initialization job that bootstraps Dremio | No public endpoint |
+| `duckdb-build` | One-shot job that builds the DuckDB database and writes it to S3-mounted storage | No public endpoint |
 
 Main API endpoints:
 
