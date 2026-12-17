@@ -147,18 +147,59 @@ RESULTS_DIR=/path/to/s3-mounted/data-model-management \
 docker-compose run --rm duckdb-build
 ```
 
-`RESULTS_DIR` must be a host path mounted to your S3-backed storage. The builder
-uses the existing upload helper to write `demo.duckdb` under
-`$RESULTS_DIR/$RESULTS_FOLDER` (default folder: `ontop-inputs`). It runs SQL from
-`vdc_api/tools/ontop/duckdb/build.sql` and keeps a runtime copy in the
-Docker-managed `duckdb_data` volume for Ontop. The database is not written
-into the repository. DuckDB settings that apply to every connection can be added
-in `vdc_api/tools/ontop/duckdb/session_init.sql`. Restart Ontop after rebuilding to make it reopen
-the updated database:
+`RESULTS_DIR` is a host directory. Use your S3-backed mount for shared storage
+or a local directory for testing. The builder creates
+`$RESULTS_DIR/$RESULTS_FOLDER` (default folder: `ontop-inputs`), writes
+`demo.duckdb` there, and keeps a runtime copy in the Docker-managed
+`duckdb_data` volume for Ontop.
+
+The default `vdc_api/tools/ontop/duckdb/build.sql` initializes an empty
+catalog. Add dataset views to that file and point the R2RML mappings at those
+views to make data queryable. If DuckDB needs per-connection settings, add
+executable SQL to `vdc_api/tools/ontop/duckdb/session_init.sql` and append
+`;session_init_sql_file=/duckdb/session_init.sql` to `jdbc.url` in
+`ontop.properties`. Restart Ontop after rebuilding to reopen the updated
+database.
 
 ```bash
 docker-compose restart ontop
 ```
+
+### Test one CSV locally
+
+With Docker running, run these commands from the repo root. The Compose
+override starts DuckDB and Ontop locally and uses a two-row CSV from
+`tests/smoke`.
+
+```bash
+export RESULTS_DIR="$(mktemp -d "$PWD/.vdc-smoke.XXXXXX")"
+export VDC_SMOKE_PORT=18082
+docker-compose -p vdc-csv-smoke -f docker-compose.yml -f tests/smoke/compose.yml up -d ontop
+```
+
+Query Ontop after it starts. The expected `rows` value is `2`.
+
+```bash
+curl --retry 40 --retry-all-errors --retry-delay 3 --max-time 10 -fsSG \
+  "http://127.0.0.1:$VDC_SMOKE_PORT/sparql" \
+  -H 'Accept: application/sparql-results+json' \
+  --data-urlencode 'query=SELECT (COUNT(?row) AS ?rows) WHERE {
+    ?row a <http://example.com/SmokeRow> .
+  }'
+```
+
+Stop the smoke-test project and remove its Docker volume when done.
+
+```bash
+docker-compose -p vdc-csv-smoke -f docker-compose.yml -f tests/smoke/compose.yml down -v
+```
+
+To repeat the test with your own CSV, run `down` first, then set `VDC_SMOKE_CSV`
+to the file's absolute path before running `up`. The mapping uses `stations`
+as a unique, non-null key. If your key has a different name, change the subject
+template in `tests/smoke/mapping.ttl`. Compare the result with your CSV's data
+row count. The API registration endpoint still has a stub for DuckDB view
+creation.
 
 ## Services And Endpoints
 

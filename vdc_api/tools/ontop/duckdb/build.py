@@ -26,5 +26,7 @@ try:
 finally:
     temporary_path.unlink(missing_ok=True)
 
+results_path = S3_DIR / S3_INPUTS_FOLDER / database_path.name
+results_path.parent.mkdir(parents=True, exist_ok=True)
 upload_ontop_properties(database_path.read_bytes(), database_path.name)
-print(f"Uploaded DuckDB database to {S3_DIR / S3_INPUTS_FOLDER / database_path.name}")
+print(f"Uploaded DuckDB database to {results_path}")

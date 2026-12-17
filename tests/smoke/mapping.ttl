@@ -1,0 +1,10 @@
+@prefix ex: <http://example.com/> .
+@prefix rr: <http://www.w3.org/ns/r2rml#> .
+
+<#FileSmokeTest>
+  a rr:TriplesMap ;
+  rr:logicalTable [ rr:tableName "smoke_file" ] ;
+  rr:subjectMap [
+    rr:template "http://example.org/smoke/{stations}" ;
+    rr:class ex:SmokeRow
+  ] .

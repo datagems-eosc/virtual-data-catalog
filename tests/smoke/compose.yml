@@ -1,0 +1,17 @@
+services:
+  api:
+    env_file: !reset []
+
+  duckdb-build:
+    volumes:
+      - ./tests/smoke/build.sql:/duckdb/build.sql:ro
+      - ${VDC_SMOKE_CSV:-./tests/smoke/stations.csv}:/smoke-input/stations.csv:ro
+
+  ontop:
+    container_name: !reset null
+    env_file: !reset []
+    environment:
+      ONTOP_MAPPING_FILE: /opt/ontop/smoke-mapping.ttl
+    ports: !override ["127.0.0.1:${VDC_SMOKE_PORT:-18082}:8080"]
+    volumes:
+      - ./tests/smoke/mapping.ttl:/opt/ontop/smoke-mapping.ttl:ro
