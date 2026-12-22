@@ -3,7 +3,7 @@ import os
 import shutil
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import duckdb
 from filelock import FileLock
@@ -23,6 +23,35 @@ def quote_identifier(value: str) -> str:
 
 def sql_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def resolve_content_location(location: str) -> str:
+    """Resolve S3 URLs to their mounted filesystem path when available."""
+    parsed = urlsplit(location)
+    if parsed.scheme.lower() != "s3":
+        return location
+    if not parsed.netloc:
+        raise ValueError(f"Invalid S3 contentUrl {location!r}")
+
+    mount_root = Path(os.getenv("S3_MOUNT_PATH", "/s3")).resolve()
+    relative_path = Path(parsed.netloc, unquote(parsed.path).lstrip("/"))
+    local_path = (mount_root / relative_path).resolve()
+    if not local_path.is_relative_to(mount_root):
+        raise ValueError(f"S3 contentUrl escapes the mounted storage path: {location!r}")
+    return str(local_path)
+
+
+def postgres_connection_url(location: str) -> str:
+    """Keep PostgreSQL credentials in environment variables, not saved views."""
+    parsed = urlsplit(location)
+    if parsed.scheme not in {"postgres", "postgresql"} or not parsed.username:
+        return location
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    return urlunsplit(parsed._replace(netloc=host))
 
 
 def schema_property(graph, node, name):
@@ -58,20 +87,61 @@ def file_sources(dataset_info: dict) -> dict:
         encoding = str(schema_property(graph, node, "encodingFormat") or "")
         encoding = encoding.partition(";")[0].strip().lower()
         location = schema_property(graph, node, "contentUrl")
-        if encoding in {"postgresql", "text/sql"} and not location:
-            container = schema_property(graph, node, "containedIn")
-            if container is not None:
-                location = schema_property(graph, container, "contentUrl")
         if not location:
             raise ValueError(f"FileObject {name!r} is missing contentUrl")
-        sources[name] = (encoding, str(location))
+
+        postgres_schema = None
+        postgres_table = None
+        if encoding in {"postgresql", "text/sql"}:
+            table_location = str(location)
+            container = schema_property(graph, node, "containedIn")
+            connection_location = (
+                schema_property(graph, container, "contentUrl")
+                if container is not None
+                else None
+            )
+
+            if table_location.startswith(("postgresql://", "postgres://")):
+                connection_location = table_location
+                postgres_schema, postgres_table = "public", name
+            elif connection_location and str(connection_location).startswith(
+                ("postgresql://", "postgres://")
+            ):
+                relation_parts = table_location.split(".")
+                if len(relation_parts) == 3:
+                    _, postgres_schema, postgres_table = relation_parts
+                elif len(relation_parts) == 2:
+                    postgres_schema, postgres_table = relation_parts
+                elif len(relation_parts) == 1:
+                    postgres_schema, postgres_table = "public", relation_parts[0]
+                else:
+                    raise ValueError(
+                        f"FileObject {name!r} has an invalid PostgreSQL table reference"
+                    )
+            else:
+                raise ValueError(
+                    f"FileObject {name!r} needs a PostgreSQL connection URL in contentUrl or containedIn"
+                )
+
+            location = postgres_connection_url(str(connection_location))
+        else:
+            location = resolve_content_location(str(location))
+
+        sources[name] = (encoding, str(location), postgres_schema, postgres_table)
 
     if not sources:
         raise ValueError("The dataset has no Croissant FileObjects")
     return sources
 
 
-def view_query(connection, name: str, encoding: str, location: str) -> str:
+def view_query(
+    connection,
+    name: str,
+    encoding: str,
+    location: str,
+    postgres_schema: str | None = None,
+    postgres_table: str | None = None,
+) -> str:
     path = sql_literal(location)
     if encoding == "text/csv":
         return f"SELECT * FROM read_csv({path}, header = true, auto_detect = true)"
@@ -84,13 +154,15 @@ def view_query(connection, name: str, encoding: str, location: str) -> str:
                 field = quote_identifier(column_name)
                 return f"SELECT unnest({field}, recursive := true) FROM {source}"
         return f"SELECT * FROM {source}"
-    if encoding == "postgresql" or (
-        encoding == "text/sql" and location.startswith(("postgresql://", "postgres://"))
-    ):
+    if encoding in {"postgresql", "text/sql"}:
         connection.execute("INSTALL postgres")
         connection.execute("LOAD postgres")
         # A scan can be reopened from a saved view in another DuckDB session.
-        return f"SELECT * FROM postgres_scan({path}, 'public', {sql_literal(name)})"
+        return (
+            f"SELECT * FROM postgres_scan({path}, "
+            f"{sql_literal(postgres_schema or 'public')}, "
+            f"{sql_literal(postgres_table or name)})"
+        )
     raise ValueError(f"FileObject {name!r} has unsupported encodingFormat {encoding!r}")
 
 
@@ -110,8 +182,20 @@ def write_views(database_path: Path, dataset_id: str, dataset_info: dict) -> tup
                 if session_init:
                     connection.execute(Path(session_init).read_text())
                 connection.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-                for name, (encoding, location) in sources.items():
-                    query = view_query(connection, name, encoding, location)
+                for name, (
+                    encoding,
+                    location,
+                    postgres_schema,
+                    postgres_table,
+                ) in sources.items():
+                    query = view_query(
+                        connection,
+                        name,
+                        encoding,
+                        location,
+                        postgres_schema,
+                        postgres_table,
+                    )
                     connection.execute(
                         f"CREATE OR REPLACE VIEW {schema}.{quote_identifier(name)} AS {query}"
                     )
