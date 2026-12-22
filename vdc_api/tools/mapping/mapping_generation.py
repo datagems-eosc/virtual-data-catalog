@@ -1,6 +1,7 @@
+from __future__ import annotations
+
 import logging
 import json
-import os
 from pathlib import Path
 import copy
 from urllib.parse import urlparse
@@ -11,7 +12,7 @@ from vdc_api.tools.S3.ontop_inputs import (
     upload_mapping_file,
     upload_ontology_file,
 )
-from vdc_api.resources.ontop_configuration import build_safe_view_name
+from vdc_api.tools.ontop.duckdb.views import file_view_name, quote_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,6 @@ MAPPINGS_DIR = INPUT_DIR / "mappings"
 ONTOLOGIES_DIR = INPUT_DIR / "ontologies"
 MAPPING_FILE = INPUT_DIR / "mapping.ttl"
 ONTOLOGY_FILE = INPUT_DIR / "ontology.ttl"
-DREMIO_DATASET_PREFIX = os.getenv("DREMIO_DATASET_PREFIX", "d_")
 
 
 SCHEMA_TO_XSD = {
@@ -36,18 +36,6 @@ SCHEMA_TO_XSD = {
     "text": "http://www.w3.org/2001/XMLSchema#string",
     "time": "http://www.w3.org/2001/XMLSchema#time",
 }
-
-
-def _quote_identifier(identifier: str) -> str:
-    escaped = identifier.replace('"', '""')
-    return f'"{escaped}"'
-
-
-def _get_dremio_dataset_name(dataset_id: str) -> str:
-    base_dataset_id = dataset_id
-    if base_dataset_id.startswith(DREMIO_DATASET_PREFIX):
-        base_dataset_id = base_dataset_id[len(DREMIO_DATASET_PREFIX) :]
-    return f"{DREMIO_DATASET_PREFIX}{base_dataset_id.replace('-', '_')}"
 
 
 def _normalize_datatype_token(data_type: str | None) -> str | None:
@@ -106,8 +94,8 @@ def _infer_field_strategy(field_name: str, field_info: dict) -> dict:
 
 
 def _build_projection_sql(source_column: str, alias: str, mode: str) -> str:
-    source_expr = _quote_identifier(source_column)
-    alias_expr = _quote_identifier(alias)
+    source_expr = quote_identifier(source_column)
+    alias_expr = quote_identifier(alias)
 
     if mode == "serialized":
         return f"CAST({source_expr} AS VARCHAR) AS {alias_expr}"
@@ -151,22 +139,20 @@ def merge_ontology_files() -> None:
         f.write(merged.serialize(format="turtle"))
 
 
-def generate_mappings(
-    croissant_dict, source_id: str, mimeType: str, schema_name: str = "public"
-):
+def generate_mappings(croissant_dict, source_id: str, views: tuple[str, ...]):
     croissant_dict = add_uri_prefix_to_croissant(croissant_dict)
 
     total_start = time.perf_counter()
 
     ontology_start = time.perf_counter()
-    ontology = generate_ontology(croissant_dict, source_id, schema_name)
+    ontology = generate_ontology(croissant_dict, source_id)
     ontology_elapsed = time.perf_counter() - ontology_start
     logger.info(
         "Ontology generation took %.3fs for source_id=%s", ontology_elapsed, source_id
     )
 
     mappings_start = time.perf_counter()
-    mappings = generate_mappings_file(croissant_dict, source_id, schema_name, mimeType)
+    mappings = generate_mappings_file(croissant_dict, source_id, views)
     mappings_elapsed = time.perf_counter() - mappings_start
     logger.info(
         "Mapping generation took %.3fs for source_id=%s", mappings_elapsed, source_id
@@ -187,7 +173,7 @@ def generate_mappings(
     )
 
 
-def generate_mappings_file(croissant_dict, source_id: str, schema_name, mimeType):
+def generate_mappings_file(croissant_dict, source_id: str, views: tuple[str, ...]):
     dataset_id = croissant_dict.get("@id", "unknown_dataset").split(":")[-1]
     mappings = Graph()
     mappings.bind("rr", RR)
@@ -219,32 +205,34 @@ def generate_mappings_file(croissant_dict, source_id: str, schema_name, mimeType
         logical_table = BNode()
         mappings.add((triples_map, RR.logicalTable, logical_table))
         mappings.add((logical_table, RDF.type, RR.LogicalTable))
-        dremio_dataset_name = _get_dremio_dataset_name(source_id)
-        if mimeType == "text/csv":
-            space_name = "csvroot_views"
-            safe_view_name = build_safe_view_name(dataset_id, table_name)
-            sql_query = f'SELECT * FROM "{space_name}"."{safe_view_name}"'
-            mappings.add((logical_table, RR.sqlQuery, Literal(sql_query)))
-        elif mimeType == "text/sql":
-            sql_query = (
-                f"SELECT * "
-                f'FROM "{ dremio_dataset_name }"."{ schema_name }"."{ table_name }"'
-            )
-            mappings.add((logical_table, RR.sqlQuery, Literal(sql_query)))
-        else:
-            raise ValueError(f"Unsupported mimeType: {mimeType}")
+        file_names = details["file_names"]
+        if not file_names:
+            if table_name in views:
+                file_names = {table_name}
+            elif len(views) == 1:
+                file_names = set(views)
+        if len(file_names) != 1 or not file_names.issubset(views):
+            raise ValueError(f"RecordSet {table_name!r} must identify one DuckDB view")
+        view_name = next(iter(file_names))
+        relation = f"{quote_identifier(source_id)}.{quote_identifier(view_name)}"
+        sql_query = f"SELECT {', '.join(projection_sql)} FROM {relation}"
+        mappings.add((logical_table, RR.sqlQuery, Literal(sql_query)))
 
         subject_map = BNode()
         mappings.add((triples_map, RR.subjectMap, subject_map))
         mappings.add((subject_map, RDF.type, RR.SubjectMap))
         if details.get("primary_key") != []:
-            pk_template = "_".join(details.get("primary_key"))
+            pk_template = "_".join(
+                "{" + _sanitize_field_name(details["column_names"][field]) + "}"
+                for field in details["columns"]
+                if str(field).rstrip("/").split("/")[-1] in details["primary_key"]
+            )
             mappings.add(
                 (
                     subject_map,
                     RR.template,
                     Literal(
-                        f"http://example.com/{dataset_id}/{table_name}/{{{pk_template}}}"
+                        f"http://example.com/{dataset_id}/{table_name}/{pk_template}"
                     ),
                 )
             )
@@ -484,7 +472,7 @@ def extract_schema(croissant_data):
     # Query 1: extract UUID IDs and optional human-readable names.
     core_query = """PREFIX cr: <http://mlcommons.org/croissant/>
         PREFIX sc: <https://schema.org/>
-        SELECT DISTINCT ?recordSet ?recordSetName ?field ?fieldName ?sourceColumn ?dataType ?sample ?pKey ?pKeyName
+        SELECT DISTINCT ?recordSet ?recordSetName ?field ?fieldName ?sourceColumn ?fileObject ?dataType ?sample ?pKey ?pKeyName
         WHERE {
             ?recordSet a cr:RecordSet ;
                        cr:field ?field .
@@ -495,8 +483,8 @@ def extract_schema(croissant_data):
             OPTIONAL { ?field cr:sample ?sample . }
             OPTIONAL {
                 ?field cr:source ?source .
-                ?source cr:extract ?extract .
-                ?extract cr:column ?sourceColumn .
+                OPTIONAL { ?source cr:extract/cr:column ?sourceColumn . }
+                OPTIONAL { ?source cr:fileObject ?fileObject . }
             }
             OPTIONAL {
                 ?recordSet cr:key ?pKey .
@@ -529,7 +517,11 @@ def extract_schema(croissant_data):
                 "column_names": {},
                 "primary_key_names": {},
                 "field_metadata": {},
+                "file_names": set(),
             }
+
+        if row.fileObject:
+            schema[table_name]["file_names"].add(file_view_name(graph, row.fileObject))
 
         if column_name not in schema[table_name]["columns"]:
             schema[table_name]["columns"].append(column_name)

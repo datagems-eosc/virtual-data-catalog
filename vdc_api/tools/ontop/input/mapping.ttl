@@ -1,11 +1,11 @@
 @prefix ex: <http://example.com/> .
 @prefix rr: <http://www.w3.org/ns/r2rml#> .
 
-# Stub mapping — replace with real mappings once datasources are configured in Dremio
+# Bootstrap mapping for an empty DuckDB catalog. It produces zero triples.
 <#DummyMapping>
   a rr:TriplesMap ;
-  rr:logicalTable [ rr:sqlQuery "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.\"TABLES\" WHERE 1=0" ] ;
+  rr:logicalTable [ rr:tableName "vdc_bootstrap" ] ;
   rr:subjectMap [
-    rr:template "http://example.org/dummy/{TABLE_NAME}" ;
+    rr:template "http://example.org/dummy/{id}" ;
     rr:class ex:Dummy
   ] .
