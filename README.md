@@ -153,13 +153,27 @@ or a local directory for testing. The builder creates
 `demo.duckdb` there, and keeps a runtime copy in the Docker-managed
 `duckdb_data` volume for Ontop.
 
-The default `vdc_api/tools/ontop/duckdb/build.sql` initializes an empty
-catalog. Add dataset views to that file and point the R2RML mappings at those
-views to make data queryable. If DuckDB needs per-connection settings, add
-executable SQL to `vdc_api/tools/ontop/duckdb/session_init.sql` and append
-`;session_init_sql_file=/duckdb/session_init.sql` to `jdbc.url` in
-`ontop.properties`. Restart Ontop after rebuilding to reopen the updated
-database.
+The default `vdc_api/tools/ontop/duckdb/build.sql` initializes the catalog on
+first start. Subsequent starts reuse the database in the volume. Set
+`DUCKDB_REBUILD=1` for the build command to recreate it from `build.sql` and
+clear the registered views.
+
+The dataset endpoint creates a view for each Croissant FileObject in a schema
+named after the dataset ID. It accepts both Croissant JSON-LD and MoMa's
+`nodes` and `edges` representation. It uses the FileObject's `name` for the view name,
+falling back to the last part of its `@id` or the file basename. It reads CSV and JSON files from
+`contentUrl`, and uses the FileObject name as the table name in PostgreSQL's
+`public` schema. PostgreSQL connections use `contentUrl` as a libpq connection
+string. Supply passwords through the runtime PostgreSQL configuration because
+the view definition stores the connection string.
+
+The API and Ontop both need access to the data sources. For per-connection
+settings such as [S3 credentials](https://duckdb.org/docs/current/core_extensions/httpfs/s3api),
+put executable SQL in `vdc_api/tools/ontop/duckdb/session_init.sql`, set
+`DUCKDB_SESSION_INIT_SQL_FILE=/duckdb/session_init.sql` in the API's
+environment, and append `;session_init_sql_file=/duckdb/session_init.sql`
+to `jdbc.url` in `ontop.properties`. Restart Ontop after registration or
+rebuilding to reopen the updated database.
 
 ```bash
 docker-compose restart ontop
@@ -198,8 +212,7 @@ To repeat the test with your own CSV, run `down` first, then set `VDC_SMOKE_CSV`
 to the file's absolute path before running `up`. The mapping uses `stations`
 as a unique, non-null key. If your key has a different name, change the subject
 template in `tests/smoke/mapping.ttl`. Compare the result with your CSV's data
-row count. The API registration endpoint still has a stub for DuckDB view
-creation.
+row count.
 
 ## Services And Endpoints
 
