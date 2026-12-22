@@ -11,6 +11,7 @@ from rdflib import Graph, Namespace, BNode, Literal, RDF, URIRef
 from vdc_api.tools.S3.ontop_inputs import (
     upload_mapping_file,
     upload_ontology_file,
+    upload_lenses_file,
 )
 from vdc_api.tools.ontop.duckdb.views import file_view_name, quote_identifier
 
@@ -158,6 +159,8 @@ def generate_mappings(croissant_dict, source_id: str, views: tuple[str, ...]):
         "Mapping generation took %.3fs for source_id=%s", mappings_elapsed, source_id
     )
 
+    lenses = generate_lenses_file(croissant_dict, source_id, views)
+
     total_elapsed = time.perf_counter() - total_start
     logger.info(
         "Total generation (ontology + mappings) took %.3fs for source_id=%s",
@@ -171,6 +174,40 @@ def generate_mappings(croissant_dict, source_id: str, views: tuple[str, ...]):
     upload_ontology_file(
         ontology.serialize(format="turtle").encode("utf-8"), f"{source_id}.ttl"
     )
+    upload_lenses_file(json.dumps(lenses).encode("utf-8"), source_id)
+
+
+def generate_lenses_file(croissant_dict, source_id: str, views: tuple[str, ...]) -> dict:
+    """Build Ontop BasicLenses over this dataset's DuckDB views."""
+    extracted_schema = extract_schema(croissant_dict)
+    relations = []
+    for table, details in extracted_schema.items():
+        table_name = details.get("recordset_name", table)
+        file_names = details.get("file_names") or set()
+        if not file_names:
+            if table_name in views:
+                file_names = {table_name}
+            elif len(views) == 1:
+                file_names = set(views)
+        if len(file_names) != 1 or not file_names.issubset(views):
+            raise ValueError(f"RecordSet {table_name!r} must identify one DuckDB view")
+        view_name = next(iter(file_names))
+        lens = {
+            "name": ["lenses", quote_identifier(source_id), quote_identifier(view_name)],
+            "baseRelation": [quote_identifier(source_id), quote_identifier(view_name)],
+            "type": "BasicLens",
+        }
+        primary_keys = details.get("primary_key", [])
+        if primary_keys:
+            determinants = [
+                _sanitize_field_name(details.get("primary_key_names", {}).get(pk, pk))
+                for pk in primary_keys
+            ]
+            lens["uniqueConstraints"] = {
+                "added": [{"name": f"{source_id}_{table}_uc", "determinants": determinants}]
+            }
+        relations.append(lens)
+    return {"relations": relations}
 
 
 def generate_mappings_file(croissant_dict, source_id: str, views: tuple[str, ...]):
@@ -214,7 +251,7 @@ def generate_mappings_file(croissant_dict, source_id: str, views: tuple[str, ...
         if len(file_names) != 1 or not file_names.issubset(views):
             raise ValueError(f"RecordSet {table_name!r} must identify one DuckDB view")
         view_name = next(iter(file_names))
-        relation = f"{quote_identifier(source_id)}.{quote_identifier(view_name)}"
+        relation = f'"lenses".{quote_identifier(source_id)}.{quote_identifier(view_name)}'
         sql_query = f"SELECT {', '.join(projection_sql)} FROM {relation}"
         mappings.add((logical_table, RR.sqlQuery, Literal(sql_query)))
 

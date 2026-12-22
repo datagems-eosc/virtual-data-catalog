@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -49,3 +50,27 @@ def upload_mapping_file(file_content: bytes, file_name: str):
 
     except Exception as e:
         raise RuntimeError(f"Failed to upload dataset to results: {str(e)}")
+
+
+def upload_lenses_file(file_content: bytes, source_id: str):
+    """Upsert one dataset's lenses into Ontop's shared lenses.json."""
+    dataset_file = S3_DIR / S3_INPUTS_FOLDER / "lenses.json"
+    dataset_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        existing = (
+            json.loads(dataset_file.read_text())
+            if dataset_file.exists()
+            else {"relations": []}
+        )
+        incoming = json.loads(file_content)
+        existing["relations"] = [
+            relation for relation in existing.get("relations", [])
+            if not (
+                relation.get("name")
+                and len(relation["name"]) > 1
+                and relation["name"][1] == f'"{source_id}"'
+            )
+        ] + incoming.get("relations", [])
+        dataset_file.write_text(json.dumps(existing, indent=2) + "\n")
+    except Exception as e:
+        raise RuntimeError(f"Failed to upload Ontop lenses: {str(e)}")
