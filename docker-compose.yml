@@ -11,6 +11,9 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./vdc_api/tools/ontop/input:/app/vdc_api/tools/ontop/input
+      - ./vdc_api/tools/ontop/duckdb:/duckdb:ro
+      - ${RESULTS_DIR:-/s3/data-model-management}:${RESULTS_DIR:-/s3/data-model-management}
+      - duckdb_data:/work
     depends_on:
       ontop:
         condition: service_started
@@ -24,8 +27,9 @@ services:
       DUCKDB_VERSION: ${DUCKDB_VERSION:-1.5.4}
       RESULTS_DIR: ${RESULTS_DIR:-/s3/data-model-management}
       RESULTS_FOLDER: ${RESULTS_FOLDER:-ontop-inputs}
+      DUCKDB_REBUILD: ${DUCKDB_REBUILD:-0}
       PYTHONPATH: /app
-    command: sh -c 'pip install -q "duckdb==$$DUCKDB_VERSION" && python /duckdb/build.py'
+    command: sh -c 'pip install -q "duckdb==$$DUCKDB_VERSION" filelock && python /duckdb/build.py'
     volumes:
       - ./vdc_api/tools/ontop/duckdb:/duckdb:ro
       - ./vdc_api:/app/vdc_api:ro
@@ -41,6 +45,7 @@ services:
       - ./vdc_api/tools/ontop/input:/opt/ontop/input
       - ./vdc_api/tools/ontop/jdbc:/opt/ontop/jdbc:ro
       - ./vdc_api/tools/ontop/duckdb:/duckdb:ro
+      - ${RESULTS_DIR:-/s3/data-model-management}:${RESULTS_DIR:-/s3/data-model-management}:ro
       - duckdb_data:/work:ro
     environment:
       ONTOP_ONTOLOGY_FILE: /opt/ontop/input/ontology.ttl
