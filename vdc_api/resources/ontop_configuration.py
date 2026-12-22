@@ -1,8 +1,9 @@
+import asyncio
 import os
 import logging
 from pathlib import Path
-from urllib.parse import quote
 
+import duckdb
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status, File, UploadFile
 from fastapi.responses import PlainTextResponse
@@ -10,6 +11,8 @@ from pydantic import BaseModel
 import vdc_api.resources.security as security
 import json
 from vdc_api.tools.S3.ontop_inputs import upload_ontop_properties
+from vdc_api.tools.croissant import as_croissant
+from vdc_api.tools.ontop.duckdb.views import write_views
 from rdflib import Graph
 import time
 
@@ -39,6 +42,7 @@ S3_INPUTS_VIEWS_FOLDER = Path(
 )
 
 ONTOP_SPARQL_URL = os.getenv("ONTOP_SPARQL_URL", "http://ontop:8080/sparql")
+DUCKDB_PATH = Path(os.getenv("DUCKDB_PATH", "/work/demo.duckdb"))
 
 
 class SparqlRequest(BaseModel):
@@ -56,6 +60,10 @@ async def add_dataset(
     Returns a success message if the dataset was added successfully.
     """
     dataset_info = await get_dataset_info(dataset_id, token)
+    try:
+        dataset_info = as_croissant(dataset_info)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     croissant_graph = Graph()
     croissant_graph.parse(data=json.dumps(dataset_info), format="json-ld")
@@ -72,77 +80,50 @@ async def add_dataset(
         dataset_status = str(row.status)
 
     # Add mappings to Onto only if the status of the dataset is "ready"
-    v = ""
     if dataset_status != "ready":
         logger.warning(
-            "Dataset_id=%s has status=%s, skipping Dremio and Ontop configuration",
+            "Dataset_id=%s has status=%s, skipping DuckDB and Ontop configuration",
             dataset_id,
             dataset_status,
         )
         raise HTTPException(
             status_code=400,
-            detail=f"Dataset status is '{dataset_status}'. The full profile is not uploaded yet, so the dataset cannot be added to Dremio or Ontop. Please wait until the dataset is fully ready.",
+            detail=f"Dataset status is '{dataset_status}'. Please wait until the full profile is ready before adding the dataset to DuckDB and Ontop.",
         )
-    source_name = dataset_id
+    try:
+        views = await generate_duckdb_view(dataset_id, dataset_info)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except duckdb.Error as exc:
+        logger.warning(
+            "DuckDB view generation failed for dataset_id=%s (%s)",
+            dataset_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(status_code=422, detail="DuckDB could not create the dataset views") from exc
 
-    mimeType = get_mimeType_for_dataset(dataset_info)
-
-    # Add new view to DuckDB for the dataset
-    await generate_duckdb_view(dataset_id, dataset_info, mimeType)
-
-    mapping_source_name = source_name
-    if mimeType == "text/csv":
-        mapping_source_name = dataset_id
-
-    await add_mappings_to_ontop(dataset_info, mapping_source_name, mimeType)
-    v = "Mappings added to Ontop for dataset_id=%s with source_name=%s" % (
-        dataset_id,
-        source_name,
-    )
+    await add_mappings_to_ontop(dataset_info, dataset_id, views)
+    details = f"Generated Ontop input files for dataset_id={dataset_id}"
     return {
         "status": dataset_status,
-        "message": f"Dataset integrated into DuckDB and Ontop input files generated, {v}. To start querying the dataset, please restart the Ontop container to apply the changes.",
-        "details": v,
+        "message": "Dataset integrated into DuckDB and Ontop input files generated. Restart Ontop after loading the generated inputs.",
+        "details": details,
     }
 
-## TODO: generate the function
-async def generate_duckdb_view(dataset_id: str, dataset_info: dict, mimeType: str):
-    """
-    Generate a view in DuckDB for the given dataset.
-    """
-    if mimeType == "text/csv":
-        # TODO: Implement the function to generate a view in DuckDB for CSV files
-        # CREATE OR REPLACE VIEW orders AS
-        # SELECT *
-        # FROM read_csv('s3://my-bucket/data/orders.csv',
-        #             header = true, auto_detect = true);
-        pass
-    elif mimeType == "application/json":
-        # CREATE OR REPLACE VIEW payments AS
-        # SELECT UNNEST(payments, recursive := true) AS payment
-        # FROM read_json_auto('s3://my-bucket/data/payments.json');
-        pass
-    elif mimeType == "postgresql":
-        # INSTALL postgres; LOAD postgres;
-        # ATTACH 'host=postgres port=5432 dbname=demo user=demo password=demo' AS pg (TYPE postgres, READ_ONLY);
-        # CREATE OR REPLACE VIEW customers AS
-        # SELECT * FROM pg.public.customers;
-        pass
-    # TODO: Implement the function to generate a view in DuckDB
-    pass
-# Generate a file, and store it into the S3_INPUTS_VIEWS_FOLDER, then merge it with existing mappings in Ontop, and restart the Ontop container to apply the changes.
+async def generate_duckdb_view(dataset_id: str, dataset_info: dict) -> tuple[str, ...]:
+    """Create one DuckDB view per Croissant FileObject and return the view names."""
+    return await asyncio.to_thread(write_views, DUCKDB_PATH, dataset_id, dataset_info)
 
 
-async def add_mappings_to_ontop(dataset_info: dict, source_name: str, mimeType: str):
-    """
-    Generate mapping file for a given dataset and merge it with existing mappings in Ontop, then restart the Ontop container to apply the changes.
-    #TODO: We should find where the mappings should be stored and avoid merging all files on each request. Check about multiple input mappings files with ontop
-    """
+async def add_mappings_to_ontop(
+    dataset_info: dict, source_name: str, views: tuple[str, ...]
+):
+    """Generate the dataset's mapping and ontology files in shared results storage."""
     # Import lazily to avoid circular imports during app startup.
     import vdc_api.tools.mapping.mapping_generation as mapping_generation
 
     mapping_generation.generate_mappings(
-        dataset_info, source_id=source_name, mimeType=mimeType
+        dataset_info, source_id=source_name, views=views
     )
 
     return MockResponse(status_code=201)  # Mock response for demonstration
@@ -187,7 +168,11 @@ async def get_dataset_info(dataset_id: str, token) -> dict:
             )
 
             if response.status_code == 200:
-                dataset_info = response.json().get("dataset", {})
+                payload = response.json()
+                if isinstance(payload, dict) and "dataset" in payload:
+                    dataset_info = payload["dataset"]
+                else:
+                    dataset_info = payload
 
             else:
                 logger.warning(
@@ -228,25 +213,6 @@ async def get_dataset_info(dataset_id: str, token) -> dict:
         )
 
     return dataset_info
-
-
-# Actually we suppose that for a dataset, mimeType is unique, but if there are multiple nodes of type "cr:FileObject" with different encodingFormat, we will take the first one we find.
-def get_mimeType_for_dataset(dataset_info: dict) -> str:
-    """Retrieve the mimeType from the dataset_info by looking for a node of type "cr:FileObject" and extracting its encodingFormat property."""
-    graph = Graph()
-    graph.parse(data=json.dumps(dataset_info), format="json-ld")
-
-    query = """ PREFIX cr: <http://mlcommons.org/croissant/>
-                PREFIX sc: <https://schema.org/>
-                SELECT ?mimeType WHERE {
-                    ?file a cr:FileObject ;
-                    sc:encodingFormat ?mimeType .
-                }
-                """
-
-    results = graph.query(query)
-    for row in results:
-        return str(row.mimeType)
 
 
 def get_db_name_for_dataset(dataset_info: dict) -> str:
